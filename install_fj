@@ -1,0 +1,167 @@
+#!/bin/bash
+set -euo pipefail
+
+FJ_VERSION=""
+FORCE=""
+INSTALL_DIR="/usr/local/bin"
+RELEASES_API="https://codeberg.org/api/v1/repos/forgejo-contrib/forgejo-cli/releases"
+CLEANUP_FILES=()
+
+usage() {
+    cat << EOF
+usage: install_fj [options]
+
+Install or update forgejo-cli (fj) from https://codeberg.org/forgejo-contrib/forgejo-cli.
+Skips installation if the requested version is already installed.
+
+Options:
+  -v, --version VERSION    Version to install, e.g. v0.7.0 (default: latest release)
+  -d, --dir DIR            Install directory (default: $INSTALL_DIR)
+  -f, --force              Reinstall even if the version is already installed
+  -h, --help               Show this help message
+
+Examples:
+  $0                       Install or update to the latest release
+  $0 --version=v0.6.0      Install a specific version
+  $0 --force               Reinstall the latest release
+EOF
+}
+
+cleanup() {
+    local exit_code=$?
+    for item in "${CLEANUP_FILES[@]}"; do
+        rm -rf "$item"
+    done
+    exit $exit_code
+}
+
+trap cleanup EXIT
+
+validate_dependencies() {
+    local missing_deps=()
+
+    for cmd in curl jq tar; do
+        if ! command -v "$cmd" &> /dev/null; then
+            missing_deps+=("$cmd")
+        fi
+    done
+
+    if [[ ${#missing_deps[@]} -gt 0 ]]; then
+        echo "Error: Missing required dependencies: ${missing_deps[*]}" >&2
+        exit 1
+    fi
+}
+
+get_latest_version() {
+    local tag
+    tag="$(curl -fsSL "${RELEASES_API}/latest" | jq -r '.tag_name // empty')" || true
+    if [[ -z "$tag" ]]; then
+        echo "Error: Failed to determine latest forgejo-cli release" >&2
+        exit 1
+    fi
+    echo "$tag"
+}
+
+get_arch() {
+    case "$(uname -m)" in
+        x86_64|amd64) echo "x86_64" ;;
+        aarch64|arm64) echo "aarch64" ;;
+        *)
+            echo "Error: Unsupported architecture: $(uname -m)" >&2
+            exit 1
+            ;;
+    esac
+}
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -v|--version)
+            FJ_VERSION="${2:?Error: --version requires a value}"
+            shift 2
+            ;;
+        -v=*|--version=*)
+            FJ_VERSION="${1#*=}"
+            shift
+            ;;
+        -d|--dir)
+            INSTALL_DIR="${2:?Error: --dir requires a value}"
+            shift 2
+            ;;
+        -d=*|--dir=*)
+            INSTALL_DIR="${1#*=}"
+            shift
+            ;;
+        -f|--force)
+            FORCE="Y"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Error: Unknown option: $1" >&2
+            echo "Use --help for usage information" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "Error: Only Linux is supported" >&2
+    exit 1
+fi
+
+validate_dependencies
+INSTALL_DIR="${INSTALL_DIR/#\~/$HOME}"
+
+if [[ -z "$FJ_VERSION" ]]; then
+    echo "Checking latest forgejo-cli release..."
+    FJ_VERSION="$(get_latest_version)"
+fi
+# Release tags are prefixed with "v"
+[[ "$FJ_VERSION" == v* ]] || FJ_VERSION="v${FJ_VERSION}"
+echo "Target version: $FJ_VERSION"
+
+if command -v fj &> /dev/null; then
+    # `fj version` prints e.g. "fj v0.7.0", sometimes after a notice line
+    CURR_VERSION="$(fj version 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+    echo "Installed version: ${CURR_VERSION:-unknown} ($(command -v fj))"
+    if [[ "$CURR_VERSION" == "$FJ_VERSION" && -z "$FORCE" ]]; then
+        echo "forgejo-cli $FJ_VERSION is already installed"
+        exit 0
+    fi
+else
+    echo "forgejo-cli is not installed"
+fi
+
+ARCH="$(get_arch)"
+DOWNLOAD_URL="https://codeberg.org/forgejo-contrib/forgejo-cli/releases/download/${FJ_VERSION}/forgejo-cli-${ARCH}-linux.tar.gz"
+TEMP_DIR="$(mktemp -d)"
+CLEANUP_FILES+=("$TEMP_DIR")
+
+echo "Downloading: $DOWNLOAD_URL"
+if ! curl -fL --progress-bar -o "$TEMP_DIR/fj.tar.gz" "$DOWNLOAD_URL"; then
+    echo "Error: Failed to download forgejo-cli $FJ_VERSION" >&2
+    echo "Check available releases at: https://codeberg.org/forgejo-contrib/forgejo-cli/releases" >&2
+    exit 1
+fi
+
+tar -C "$TEMP_DIR" -xzf "$TEMP_DIR/fj.tar.gz"
+if [[ ! -f "$TEMP_DIR/fj" ]]; then
+    echo "Error: fj binary not found in archive" >&2
+    exit 1
+fi
+
+echo "Installing to $INSTALL_DIR..."
+SUDO="sudo"
+if mkdir -p "$INSTALL_DIR" 2>/dev/null && [[ -w "$INSTALL_DIR" ]]; then
+    SUDO=""
+fi
+$SUDO mkdir -p "$INSTALL_DIR"
+$SUDO install -m 755 "$TEMP_DIR/fj" "$INSTALL_DIR/fj"
+
+echo "Installed: $("$INSTALL_DIR/fj" version 2>/dev/null | grep -m1 '^fj ' || echo "$FJ_VERSION")"
+if [[ "$(command -v fj)" != "$INSTALL_DIR/fj" ]]; then
+    echo "Warning: another fj is earlier on PATH: $(command -v fj)" >&2
+fi

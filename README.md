@@ -274,6 +274,21 @@ Install Zig Language Server (requires Zig to be installed first).
 ./install_zls
 ```
 
+#### `install_fj`
+Install or update [forgejo-cli](https://codeberg.org/forgejo-contrib/forgejo-cli) (`fj`). Skips if the target version is already installed.
+
+**Usage:**
+```bash
+# Install or update to the latest release
+./install_fj
+
+# Install specific version
+./install_fj --version=v0.6.0
+
+# Force reinstall
+./install_fj --force
+```
+
 #### `install_plex`
 Install Plex Media Server.
 
