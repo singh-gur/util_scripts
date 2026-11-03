@@ -1,0 +1,154 @@
+#!/bin/bash
+set -euo pipefail
+
+REPO_NAME="$(basename "$PWD")"
+DESCRIPTION=""
+PRIVATE=""
+REMOTE="origin"
+BRANCH="main"
+HOST=""
+SSH=""
+DRY_RUN=false
+
+usage() {
+    cat << EOF
+usage: init_fj_repo [options]
+
+Create a Forgejo repository (Codeberg or self-hosted) with the fj CLI and push
+the current directory to it. Initializes git and a basic .gitignore if missing.
+
+Options:
+  -n, --name NAME          Repository name (default: current directory name)
+  -d, --description DESC   Repository description
+  -b, --branch BRANCH      Initial branch name for new git repos (default: main)
+  -p, --private            Create private repository (default: public)
+  -r, --remote REMOTE      Remote name (default: origin)
+  -H, --host HOST          Forgejo instance, e.g. codeberg.org (default: \$FJ_FALLBACK_HOST)
+  -s, --ssh                Use SSH for the new remote instead of HTTPS
+  --dry                    Print commands instead of running them
+  -h, --help               Show this help message
+
+Prerequisites:
+  - fj installed (see install_fj) and logged in: fj -H HOST auth login
+
+Examples:
+  $0 --host codeberg.org
+  $0 -H git.example.com -n my-repo -d "My repo" --private --ssh
+EOF
+}
+
+dry_run() {
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo "[DRY-RUN] $*"
+    else
+        "$@"
+    fi
+}
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -n|--name) REPO_NAME="${2:?Error: $1 requires a value}"; shift 2 ;;
+        --name=*) REPO_NAME="${1#*=}"; shift ;;
+        -d|--description) DESCRIPTION="${2:?Error: $1 requires a value}"; shift 2 ;;
+        --description=*) DESCRIPTION="${1#*=}"; shift ;;
+        -b|--branch) BRANCH="${2:?Error: $1 requires a value}"; shift 2 ;;
+        --branch=*) BRANCH="${1#*=}"; shift ;;
+        -r|--remote) REMOTE="${2:?Error: $1 requires a value}"; shift 2 ;;
+        --remote=*) REMOTE="${1#*=}"; shift ;;
+        -H|--host) HOST="${2:?Error: $1 requires a value}"; shift 2 ;;
+        --host=*) HOST="${1#*=}"; shift ;;
+        -p|--private) PRIVATE="Y"; shift ;;
+        -s|--ssh) SSH="Y"; shift ;;
+        --dry) DRY_RUN=true; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *)
+            echo "Error: Unknown option: $1" >&2
+            echo "Use --help for usage information" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if ! command -v fj &> /dev/null; then
+    echo "Error: fj CLI is not installed (run install_fj)" >&2
+    exit 1
+fi
+
+HOST_ARGS=()
+[[ -n "$HOST" ]] && HOST_ARGS=(-H "$HOST")
+
+if ! fj "${HOST_ARGS[@]}" whoami &> /dev/null; then
+    echo "Error: Not authenticated with Forgejo${HOST:+ host $HOST}" >&2
+    echo "Please run: fj ${HOST:+-H $HOST }auth login" >&2
+    exit 1
+fi
+
+echo "Repository Name: $REPO_NAME"
+echo "Description: ${DESCRIPTION:-No description provided}"
+echo "Visibility: $([[ -n "$PRIVATE" ]] && echo "Private" || echo "Public")"
+echo "Host: ${HOST:-${FJ_FALLBACK_HOST:-not set}}"
+echo "Branch: $BRANCH"
+echo "Remote Name: $REMOTE ($([[ -n "$SSH" ]] && echo "SSH" || echo "HTTPS"))"
+echo "Current Directory: $PWD"
+
+if git remote get-url "$REMOTE" &> /dev/null; then
+    echo "Error: Remote '$REMOTE' already exists: $(git remote get-url "$REMOTE")" >&2
+    echo "Use --remote to choose another name" >&2
+    exit 1
+fi
+
+if [[ ! -d ".git" ]]; then
+    echo "Initializing git repository with branch: $BRANCH..."
+    dry_run git init -b "$BRANCH"
+fi
+
+if [[ ! -f ".gitignore" ]]; then
+    echo "Creating basic .gitignore..."
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo "[DRY-RUN] write .gitignore"
+    else
+        cat > .gitignore << 'EOF'
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+EOF
+    fi
+fi
+
+echo "Adding files to git..."
+dry_run git add .
+
+if ! git rev-parse --verify HEAD &> /dev/null; then
+    echo "Creating initial commit..."
+    dry_run git commit -m "Initial commit"
+fi
+
+CREATE_ARGS=(repo create "$REPO_NAME" --remote "$REMOTE" --push --ssh "$([[ -n "$SSH" ]] && echo true || echo false)")
+[[ -n "$PRIVATE" ]] && CREATE_ARGS+=(--private)
+[[ -n "$DESCRIPTION" ]] && CREATE_ARGS+=(--description "$DESCRIPTION")
+
+echo "Creating Forgejo repository..."
+if ! dry_run fj "${HOST_ARGS[@]}" "${CREATE_ARGS[@]}"; then
+    echo "Error: Failed to create Forgejo repository" >&2
+    exit 1
+fi
+
+echo "Successfully created and pushed to Forgejo repository: $REPO_NAME"
+if [[ "$DRY_RUN" != "true" ]]; then
+    echo "Remote URL: $(git remote get-url "$REMOTE")"
+fi

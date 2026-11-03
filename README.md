@@ -396,6 +396,24 @@ Create and initialize GitHub repositories using the GitHub CLI.
 ./init_gh_repo --name my-repo --remote upstream
 ```
 
+#### `init_fj_repo`
+Create a Forgejo repository (Codeberg or self-hosted) using the [forgejo-cli](https://codeberg.org/forgejo-contrib/forgejo-cli) (`fj`, see `install_fj`) and push the current directory. Same workflow as `init_gh_repo`.
+
+**Usage:**
+```bash
+# Log in once per instance
+fj -H codeberg.org auth login
+
+# Create public repository from current directory
+./init_fj_repo --host codeberg.org
+
+# Private repository on a self-hosted instance over SSH
+./init_fj_repo -H git.example.com --name my-repo --description "My repo" --private --ssh
+
+# Preview commands
+./init_fj_repo --host codeberg.org --dry
+```
+
 ## Prerequisites
 
 ### Common Requirements
